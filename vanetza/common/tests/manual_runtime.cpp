@@ -1,8 +1,10 @@
 #include <gtest/gtest.h>
 #include <vanetza/common/manual_runtime.hpp>
+#include <atomic>
 #include <chrono>
 #include <functional>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace vanetza;
@@ -196,4 +198,52 @@ TEST(ManualRuntime, scope)
     r.cancel(nullptr);
     r.trigger(minutes(10));
     EXPECT_EQ((std::vector<char> {'e', 'f'}), calls);
+}
+
+TEST(ManualRuntime, relative_scheduling_concurrent_with_time_progress)
+{
+    // A worker thread schedules relative to the clock (as the GeoNet router does for its beacon timer) while
+    // another thread advances it. The flag only orders the two threads in time and does not synchronise them,
+    // so ThreadSanitizer reports any access to the clock outside the runtime's lock, whatever the timing.
+    ManualRuntime r;
+    std::atomic<bool> advanced { false };
+    std::vector<Clock::time_point> deadlines;
+
+    std::thread worker([&r, &advanced, &deadlines] {
+        while (!advanced.load(std::memory_order_relaxed)) {
+            std::this_thread::yield();
+        }
+        r.schedule(hours(1), [&deadlines](Clock::time_point deadline) { deadlines.push_back(deadline); });
+    });
+
+    r.trigger(hours(2));
+    advanced.store(true, std::memory_order_relaxed);
+    worker.join();
+
+    EXPECT_EQ(Clock::time_point { hours(3) }, r.next());
+    r.trigger(hours(1));
+    EXPECT_EQ((std::vector<Clock::time_point> { Clock::time_point { hours(3) } }), deadlines);
+}
+
+TEST(ManualRuntime, relative_scheduling_uses_absolute_overload)
+{
+    // Derived runtimes hook absolute scheduling only, e.g. to re-arm a timer for each new deadline.
+    class RecordingRuntime : public ManualRuntime
+    {
+    public:
+        using ManualRuntime::schedule;
+
+        void schedule(Clock::time_point tp, const Callback& cb, const void* scope) override
+        {
+            scheduled.push_back(tp);
+            ManualRuntime::schedule(tp, cb, scope);
+        }
+
+        std::vector<Clock::time_point> scheduled;
+    };
+
+    RecordingRuntime r;
+    r.trigger(hours(2));
+    r.schedule(minutes(30), [](Clock::time_point) {});
+    EXPECT_EQ((std::vector<Clock::time_point> { Clock::time_point { hours(2) + minutes(30) } }), r.scheduled);
 }
