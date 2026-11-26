@@ -2,6 +2,16 @@
 
 #include <vanetza/security/v3/certificate_validator.hpp>
 #include <vanetza/security/pqc/fndsa512.hpp>
+#include <cstdint>
+
+namespace venit
+{
+namespace metrics
+{
+// see <venit_metrics_handler/metrics.hpp>
+enum class Direction : std::uint8_t;
+} // namespace metrics
+} // namespace venit
 
 namespace vanetza
 {
@@ -54,6 +64,12 @@ public:
     void use_backends(::vanetza::security::Backend*, Backend*);
     void use_verification_policy(VerificationPolicy);
 
+    /**
+     * Direction of the messages whose certificates this validator validates (sent: own certificate before signing,
+     * received: the sender's certificate), reported along with its hybrid-PQC metrics. Default: received.
+     */
+    void use_metrics_direction(venit::metrics::Direction);
+
     void disable_time_checks(bool);
     void disable_location_checks(bool);
     void disable_chain_consistency_checks(bool);
@@ -61,6 +77,9 @@ public:
 
 private:
     bool chain_is_authentic(const v3::CertificateView&) const;
+    // verify_primary_certificate() measured as hybrid-PQC metric
+    bool primary_signature_is_valid(
+        const v3::CertificateView& subject, const v3::CertificateView* issuer) const;
     bool alternative_signature_is_accepted(
         const v3::CertificateView& subject, const v3::CertificateView* issuer) const;
 
@@ -70,6 +89,7 @@ private:
     ::vanetza::security::Backend* m_ecc_backend = nullptr;
     Backend* m_pqc_backend = nullptr;
     VerificationPolicy m_verification_policy = VerificationPolicy::HybridRequired;
+    venit::metrics::Direction m_metrics_direction {}; // received
 };
 
 } // namespace pqc
